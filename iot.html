@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>لوحة التحكم السحابية (MQTT)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap');
+        body {
+            font-family: 'Cairo', sans-serif;
+            background-color: #f7f7f7;
+            text-align: right;
+        }
+        .card {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            border-radius: 12px;
+            transition: transform 0.2s;
+        }
+        .button-control {
+            transition: background-color 0.3s, transform 0.1s;
+        }
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        .blinking-alarm {
+            animation: blink 0.8s infinite alternate;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <div class="max-w-4xl mx-auto">
+        <h1 class="text-3xl font-bold text-gray-800 mb-6 border-b pb-2">☁️ لوحة التحكم السحابية (MQTT)</h1>
+        <p class="text-sm text-gray-600 mb-6">اتصال مباشر عبر وسيط MQTT سحابي لربط الويب بـ ESP32.</p>
+        
+        <!-- حالة الاتصال والتنبيهات -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+            <div id="connection-status" class="p-3 rounded-lg bg-red-200 text-red-800">حالة الاتصال: قطع الاتصال</div>
+            <!-- مؤشر التنبيه الأمني -->
+            <div id="alarm-indicator" class="p-3 rounded-lg bg-gray-300 text-gray-700 text-center font-bold" style="display: none;">
+                🚨 جاري فحص أنظمة الأمان 🚨
+            </div>
+        </div>
+
+        <!-- التحكم بالنظام الأمني و LED -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+             <!-- 1. التحكم بنظام الأمان (Arm/Disarm) -->
+            <div class="card bg-red-50 p-5 border border-red-200">
+                <h3 class="text-xl font-semibold text-red-700 mb-4">🛡️ نظام الأمان الرئيسي</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button id="arm-button" onclick="sendSecurityCommand('ARM')" class="button-control bg-red-600 hover:bg-red-700 text-white font-bold py-3 px-4 w-1/2 rounded-lg text-lg">تفعيل الأمان (ARM)</button>
+                    <button id="disarm-button" onclick="sendSecurityCommand('DISARM')" class="button-control bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-4 w-1/2 rounded-lg text-lg">إلغاء التفعيل (DISARM)</button>
+                </div>
+                <p id="security-state" class="mt-3 text-sm font-medium text-gray-600">الحالة الحالية: غير مُفعّل</p>
+            </div>
+
+            <!-- 2. التحكم بـ LED الإضافي -->
+            <div class="card bg-blue-50 p-5 border border-blue-200">
+                <h3 class="text-xl font-semibold text-blue-700 mb-4">💡 تشغيل/إيقاف LED</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button onclick="sendLEDCommand(1, 'تشغيل')" class="button-control bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 w-1/2 rounded-lg text-lg">تشغيل</button>
+                    <button onclick="sendLEDCommand(0, 'إيقاف')" class="button-control bg-gray-400 hover:bg-gray-500 text-white font-bold py-3 px-4 w-1/2 rounded-lg text-lg">إيقاف</button>
+                </div>
+            </div>
+        </div>
+
+
+        <!-- حالة المستشعرات -->
+        <div id="status-panel" class="card bg-white p-5 mb-8">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">🌡️ حالة المستشعرات الحالية</h2>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                <div class="p-3 bg-blue-100 rounded-lg">
+                    <p class="text-sm text-blue-600">درجة الحرارة</p>
+                    <p id="temp-value" class="text-2xl font-bold text-blue-800">-</p>
+                </div>
+                <div class="p-3 bg-green-100 rounded-lg">
+                    <p class="text-sm text-green-600">الرطوبة</p>
+                    <p id="hum-value" class="text-2xl font-bold text-green-800">-</p>
+                </div>
+                <div class="p-3 bg-red-100 rounded-lg">
+                    <p class="text-sm text-red-600">مستشعر اللهب</p>
+                    <p id="flame-value" class="text-2xl font-bold text-red-800">-</p>
+                </div>
+                <div class="p-3 bg-yellow-100 rounded-lg">
+                    <p class="text-sm text-yellow-600">PIR 1 (باب)</p>
+                    <p id="pir1-value" class="text-2xl font-bold text-yellow-800">-</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- التحكم بالسيرفو -->
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+            
+            <!-- السيرفو 1: الشباك 1 -->
+            <div class="card bg-white p-5">
+                <h3 class="text-lg font-semibold text-gray-700 mb-4">السيرفو 1: الشباك الرئيسي</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button onclick="sendServoCommand(1, 180, 'فتح')" class="button-control bg-indigo-500 hover:bg-indigo-600 text-white font-bold py-2 px-4 w-1/2 rounded-lg">فتح (180°)</button>
+                    <button onclick="sendServoCommand(1, 0, 'إغلاق')" class="button-control bg-gray-400 hover:bg-gray-500 text-white font-bold py-2 px-4 w-1/2 rounded-lg">إغلاق (0°)</button>
+                </div>
+            </div>
+
+            <!-- السيرفو 2: الشباك 2 -->
+            <div class="card bg-white p-5">
+                <h3 class="text-lg font-semibold text-gray-700 mb-4">السيرفو 2: الشباك الثانوي</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button onclick="sendServoCommand(2, 180, 'فتح')" class="button-control bg-indigo-500 hover:bg-indigo-600 text-white font-bold py-2 px-4 w-1/2 rounded-lg">فتح (180°)</button>
+                    <button onclick="sendServoCommand(2, 0, 'إغلاق')" class="button-control bg-gray-400 hover:bg-gray-500 text-white font-bold py-2 px-4 w-1/2 rounded-lg">إغلاق (0°)</button>
+                </div>
+            </div>
+            
+            <!-- السيرفو 3: باب الصور -->
+            <div class="card bg-white p-5">
+                <h3 class="text-lg font-semibold text-gray-700 mb-4">السيرفو 3: باب الصور</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button onclick="sendServoCommand(3, 180, 'فتح')" class="button-control bg-indigo-500 hover:bg-indigo-600 text-white font-bold py-2 px-4 w-1/2 rounded-lg">فتح (180°)</button>
+                    <button onclick="sendServoCommand(3, 0, 'إغلاق')" class="button-control bg-gray-400 hover:bg-gray-500 text-white font-bold py-2 px-4 w-1/2 rounded-lg">إغلاق (0°)</button>
+                </div>
+            </div>
+
+            <!-- السيرفو 4: باب المنزل -->
+            <div class="card bg-white p-5">
+                <h3 class="text-lg font-semibold text-gray-700 mb-4">السيرفو 4: باب المنزل</h3>
+                <div class="flex space-x-4 space-x-reverse">
+                    <button onclick="sendServoCommand(4, 180, 'فتح')" class="button-control bg-indigo-500 hover:bg-indigo-600 text-white font-bold py-2 px-4 w-1/2 rounded-lg">فتح (180°)</button>
+                    <button onclick="sendServoCommand(4, 0, 'إغلاق')" class="button-control bg-gray-400 hover:bg-gray-500 text-white font-bold py-2 px-4 w-1/2 rounded-lg">إغلاق (0°)</button>
+                </div>
+            </div>
+
+        </div>
+
+        <div id="message-box" class="mt-8 p-4 bg-yellow-100 text-yellow-700 rounded-lg hidden"></div>
+    </div>
+
+    <script>
+        // *** إعدادات MQTT ***
+        const MQTT_BROKER = "broker.hivemq.com";
+        const MQTT_PORT = 8884; 
+        const CLIENT_ID = "Web-" + parseInt(Math.random() * 100000);
+        
+        // المواضيع المُحدثة
+        const TOPIC_READINGS = "home/m10/status/sensors"; 
+        const TOPIC_CONTROL_BASE = "home/m10/control/servo"; 
+        const TOPIC_LED_CONTROL = "home/m10/control/led"; // جديد
+        const TOPIC_SECURITY_ARM = "home/m10/control/security_arm"; // جديد
+        const TOPIC_NOTIFY_INTRUSION = "home/m10/notification/intrusion"; // للإشعارات
+        const TOPIC_NOTIFY_FLAME = "home/m10/notification/flame"; // للإشعارات
+
+        let client;
+        let currentSecurityState = 'DISARMED';
+        const alarmIndicator = document.getElementById('alarm-indicator');
+        const securityStateElement = document.getElementById('security-state');
+
+
+        // دالة تحديث حالة الاتصال
+        function updateConnectionStatus(status) {
+            const statusElement = document.getElementById('connection-status');
+            if (status === 'connected') {
+                statusElement.className = 'p-3 rounded-lg bg-green-200 text-green-800';
+                statusElement.textContent = 'حالة الاتصال: متصل (MQTT)';
+            } else {
+                statusElement.className = 'p-3 rounded-lg bg-red-200 text-red-800';
+                statusElement.textContent = 'حالة الاتصال: قطع الاتصال';
+            }
+        }
+
+        // دالة تحديث حالة نظام الأمان في الواجهة
+        function updateSecurityUI(state) {
+            currentSecurityState = state;
+            const armButton = document.getElementById('arm-button');
+            const disarmButton = document.getElementById('disarm-button');
+
+            if (state === 'ARMED') {
+                securityStateElement.textContent = 'الحالة الحالية: مُفعّل 🔒';
+                securityStateElement.classList.remove('text-green-600');
+                securityStateElement.classList.add('text-red-600');
+                armButton.classList.add('opacity-50', 'cursor-not-allowed');
+                disarmButton.classList.remove('opacity-50', 'cursor-not-allowed');
+            } else {
+                securityStateElement.textContent = 'الحالة الحالية: غير مُفعّل (DISARMED) ✅';
+                securityStateElement.classList.remove('text-red-600');
+                securityStateElement.classList.add('text-green-600');
+                armButton.classList.remove('opacity-50', 'cursor-not-allowed');
+                disarmButton.classList.add('opacity-50', 'cursor-not-allowed');
+            }
+        }
+
+
+        // دالة إنشاء الاتصال بـ MQTT
+        function connectMQTT() {
+            client = new Paho.MQTT.Client(MQTT_BROKER, MQTT_PORT, CLIENT_ID);
+
+            client.onConnectionLost = onConnectionLost;
+            client.onMessageArrived = onMessageArrived;
+
+            client.connect({
+                onSuccess: onConnect,
+                onFailure: onFailure,
+                cleanSession: true,
+                useSSL: true 
+            });
+        }
+
+        // عند نجاح الاتصال
+        function onConnect() {
+            console.log("MQTT Connected");
+            updateConnectionStatus('connected');
+            
+            // الاشتراك في جميع المواضيع المطلوبة
+            client.subscribe(TOPIC_READINGS);
+            client.subscribe(TOPIC_NOTIFY_INTRUSION); // استقبال تنبيهات التسلل
+            client.subscribe(TOPIC_NOTIFY_FLAME);     // استقبال تنبيهات الحريق
+            console.log("Subscribed to all topics.");
+        }
+
+        // عند فشل الاتصال
+        function onFailure(responseObject) {
+            console.error("MQTT Connection Failed:", responseObject.errorMessage);
+            updateConnectionStatus('disconnected');
+            setTimeout(connectMQTT, 5000); 
+        }
+
+        // عند فقدان الاتصال
+        function onConnectionLost(responseObject) {
+            if (responseObject.reconnect) {
+                console.log("Connection Lost. Reconnecting...");
+            } else {
+                console.log("Connection Lost. Will attempt reconnection.");
+            }
+            updateConnectionStatus('disconnected');
+            setTimeout(connectMQTT, 5000);
+        }
+
+        // عند وصول رسالة (قراءة مستشعر أو إشعار)
+        function onMessageArrived(message) {
+            const topic = message.destinationName;
+            const payload = message.payloadString;
+
+            if (topic === TOPIC_READINGS) {
+                // تحديث حالة المستشعرات (كما كان سابقاً)
+                try {
+                    const data = JSON.parse(payload);
+                    document.getElementById('temp-value').textContent = `${data.temperature.toFixed(1)} °C`;
+                    document.getElementById('hum-value').textContent = `${data.humidity.toFixed(1)} %`;
+                    
+                    const flameStatus = data.flame === 1 ? '🔥 خطر' : '✅ أمان';
+                    document.getElementById('flame-value').textContent = flameStatus;
+
+                    const pirStatus = data.pir1 === 1 ? '⚠️ حركة' : '🟢 ثابت';
+                    document.getElementById('pir1-value').textContent = pirStatus;
+
+                } catch (e) {
+                    console.error("Error parsing JSON payload:", e);
+                }
+            } else if (topic === TOPIC_NOTIFY_INTRUSION || topic === TOPIC_NOTIFY_FLAME) {
+                // معالجة تنبيهات الأمان
+                alarmIndicator.style.display = 'block';
+                alarmIndicator.classList.add('bg-red-500', 'text-white', 'blinking-alarm');
+                alarmIndicator.textContent = topic === TOPIC_NOTIFY_INTRUSION ? `🚨 تنبيه تسلل! ${payload}` : `🔥 تنبيه حريق! ${payload}`;
+                
+                // إخفاء التنبيه بعد 10 ثوان (مع العلم أن ESP32 سيستمر في إطلاق البوق محلياً)
+                setTimeout(() => {
+                    alarmIndicator.classList.remove('bg-red-500', 'text-white', 'blinking-alarm');
+                    alarmIndicator.classList.add('bg-gray-300', 'text-gray-700');
+                    alarmIndicator.textContent = '🚨 جاري فحص أنظمة الأمان 🚨';
+                }, 10000); 
+            }
+        }
+
+        // دالة لإظهار رسائل الحالة
+        function showMessage(text, isError = false) {
+            const messageBox = document.getElementById('message-box');
+            messageBox.textContent = text;
+            messageBox.className = 'mt-8 p-4 rounded-lg ' + (isError ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700');
+            messageBox.style.display = 'block';
+            setTimeout(() => {
+                messageBox.style.display = 'none';
+            }, 3000);
+        }
+
+        // دالة إرسال أمر التحكم بالسيرفو
+        function sendServoCommand(servoId, angle, action) {
+            if (!client || !client.isConnected()) {
+                showMessage('يرجى الانتظار حتى يتم الاتصال بخادم MQTT.', true);
+                return;
+            }
+
+            const topic = TOPIC_CONTROL_BASE + servoId; 
+            const payload = String(angle);
+
+            try {
+                const message = new Paho.MQTT.Message(payload);
+                message.destinationName = topic;
+                client.send(message);
+                showMessage(`تم إرسال أمر: السيرفو ${servoId}: ${action} (${angle}°)`);
+            } catch (error) {
+                showMessage(`فشل إرسال الأمر عبر MQTT.`, true);
+                console.error('MQTT Send Error:', error);
+            }
+        }
+
+        // دالة إرسال أمر التحكم بـ LED
+        function sendLEDCommand(state, action) {
+            if (!client || !client.isConnected()) {
+                showMessage('يرجى الانتظار حتى يتم الاتصال بخادم MQTT.', true);
+                return;
+            }
+            
+            const payload = String(state); // 1 أو 0
+            
+            try {
+                const message = new Paho.MQTT.Message(payload);
+                message.destinationName = TOPIC_LED_CONTROL;
+                client.send(message);
+                showMessage(`تم إرسال أمر LED: ${action}`);
+            } catch (error) {
+                showMessage(`فشل إرسال أمر LED عبر MQTT.`, true);
+                console.error('MQTT Send Error:', error);
+            }
+        }
+
+        // دالة إرسال أمر تفعيل/إلغاء تفعيل نظام الأمان
+        function sendSecurityCommand(action) {
+            if (!client || !client.isConnected()) {
+                showMessage('يرجى الانتظار حتى يتم الاتصال بخادم MQTT.', true);
+                return;
+            }
+            if (action === currentSecurityState) {
+                showMessage(`نظام الأمان مُفعّل/غير مُفعّل بالفعل.`, false);
+                return;
+            }
+
+            const payload = action; // 'ARM' أو 'DISARM'
+            
+            try {
+                const message = new Paho.MQTT.Message(payload);
+                message.destinationName = TOPIC_SECURITY_ARM;
+                client.send(message);
+                
+                updateSecurityUI(action);
+                showMessage(`تم إرسال أمر: ${action === 'ARM' ? 'تفعيل نظام الأمان' : 'إلغاء تفعيل نظام الأمان'}`);
+            } catch (error) {
+                showMessage(`فشل إرسال أمر الأمان عبر MQTT.`, true);
+                console.error('MQTT Send Error:', error);
+            }
+        }
+        
+        // بدء الاتصال عند تحميل الصفحة
+        window.onload = () => {
+            connectMQTT();
+            // تهيئة حالة الأمان الأولية
+            updateSecurityUI(currentSecurityState);
+        };
+    </script>
+</body>
+</html>
